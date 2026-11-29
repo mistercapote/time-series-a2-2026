@@ -1,10 +1,10 @@
-# Task 2 — Diagnóstico, Baselines e Modelagem SARIMA
+# Task 1 e Task 2: Diagnóstico, Baselines, SARIMA/SARIMAX e Modelos com Covariáveis
 
 **Grupo:** Isaías Gouvéa Gonçalves, Henrique Coelho Beltrão, Henrique Gabriel Gasparelo, José Thevez Gomes Guedes, Luiz Eduardo Bravin
 
 ---
 
-Este repositório contém a entrega da **Task 1 + Task 2** da disciplina de Séries Temporais. O projeto contempla análise exploratória e diagnóstica, implementação de quatro modelos *baseline*, SARIMA/SARIMAX, regressão linear, árvores, *boosting* e uma rede neural MLP em PyTorch, em horizonte de 28 dias; e a geração automatizada das previsões e métricas de desempenho para três séries temporais diárias da loja Walmart (`store_total`, `FOODS` e `HOBBIES`).
+Este repositório contém a entrega da **Task 1 + Task 2** da disciplina de Séries Temporais. O projeto contempla análise exploratória e diagnóstica, implementação de quatro modelos *baseline*, SARIMA/SARIMAX, regressão linear, árvores, *boosting* e redes neurais em PyTorch (`MLP`, `LSTM`, `GRU`, `RNN` e `Transformer`), em horizonte de 28 dias, além de backtest e geração automatizada das previsões e métricas de desempenho para três séries temporais diárias da loja Walmart (`store_total`, `FOODS` e `HOBBIES`).
 
 ---
 
