@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import pmdarima as pm
 import src.metrics as metrics
+import src.features as features
 import src.models as models
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.stattools import kpss
@@ -649,3 +650,100 @@ def comparar_backtest(
         tabelas.append(df_mod)
 
     return pd.concat(tabelas, ignore_index=True)
+
+def selecionar_covariaveis(
+    construir_modelo,
+    tabela_treino: pd.DataFrame,
+    labels: list[str],
+    grupos: dict[str, list[str]] | None = None,
+    base: tuple[str, ...] = (),
+    k: int = 6,
+    n_janela: int = 28,
+    tol: float = 0.0,
+    incluir_todas: bool = True,
+    verbose: bool = True,
+) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Escolhe, por série, os grupos de covariáveis por stepwise para frente no backtest.
+
+    `construir_modelo(tab_tr, tab_val, excluir)` devolve `func(s, h)` já vinculada ao
+    fold e ao conjunto de colunas (`excluir` segue `features.colunas_do_modelo`).
+
+    Cada série começa nos grupos de `base` (vazio: só o lag do y) e, a cada passo,
+    testa acrescentar cada grupo restante. Entra o grupo que mais reduz o MASE médio
+    das `k` janelas do backtest expansivo dentro de `tabela_treino` (até 2016-03-27);
+    o processo para quando nenhum grupo reduz o MASE em mais que `tol`. A validação
+    (2016-03-28 a 2016-04-24) não participa. Com `incluir_todas`, a tabela traz
+    também o conjunto completo, como referência.
+
+    Returns:
+        tuple[pd.DataFrame, dict[str, list[str]]]: Todas as avaliações e os grupos
+        escolhidos por série.
+    """
+    if grupos is None:
+        grupos = features.grupos_de_covariaveis(tabela_treino)
+
+    linhas = []
+    escolhidos_por_serie = {}
+
+    for label in labels:
+        cache = {}
+
+        def avaliar(conjunto: list[str]) -> dict:
+            chave = frozenset(conjunto)
+            if chave not in cache:
+                excluir = features.excluir_fora_de(list(conjunto), grupos)
+                df = backtest_modelo(
+                    lambda tr, val, exc=excluir: construir_modelo(tr, val, exc),
+                    tabela_treino,
+                    [label],
+                    k=k,
+                    n_janela=n_janela,
+                )
+                cache[chave] = {
+                    "n_colunas": len(features.colunas_do_modelo(tabela_treino, label, excluir)),
+                    **df.iloc[0][["mae", "rmse", "mase"]].astype(float).to_dict(),
+                }
+            return cache[chave]
+
+        def registrar(passo, testado, conjunto, res, aceito):
+            ordenados = [g for g in grupos if g in conjunto]
+            linhas.append({
+                "series": label,
+                "passo": passo,
+                "grupo_testado": testado,
+                "grupos": "+".join(ordenados) if ordenados else "(nenhum)",
+                **res,
+                "aceito": aceito,
+            })
+            if verbose:
+                marca = "*" if aceito else " "
+                print(f"{marca} {label:12s} passo {passo} {testado:22s} mase={res['mase']:.4f}")
+
+        atual = list(base)
+        res_atual = avaliar(atual)
+        registrar(0, "(base)", atual, res_atual, True)
+
+        passo = 1
+        restantes = [g for g in grupos if g not in atual]
+        while restantes:
+            candidatos = {g: avaliar(atual + [g]) for g in restantes}
+            melhor = min(candidatos, key=lambda g: candidatos[g]["mase"])
+            aceito = candidatos[melhor]["mase"] < res_atual["mase"] - tol
+
+            for g, res in candidatos.items():
+                registrar(passo, g, atual + [g], res, aceito and g == melhor)
+
+            if not aceito:
+                break
+
+            atual.append(melhor)
+            res_atual = candidatos[melhor]
+            restantes.remove(melhor)
+            passo += 1
+
+        if incluir_todas:
+            registrar(-1, "(todas)", list(grupos), avaliar(list(grupos)), False)
+
+        escolhidos_por_serie[label] = [g for g in grupos if g in atual]
+
+    return pd.DataFrame(linhas), escolhidos_por_serie

@@ -206,8 +206,10 @@ def sarimax(
     X_tr, y_tr, X_pr, _, _ = _obter_dados_serie(
         serie, n, tabela_treino, tabela_validacao, excluir=excluir
     )
+    # Sem nenhuma covariável (passo base da seleção), o SARIMAX vira SARIMA.
+    sem_exog = X_tr.shape[1] == 0
     scaler = StandardScaler()
-    X_tr_norm = pd.DataFrame(
+    X_tr_norm = None if sem_exog else pd.DataFrame(
         scaler.fit_transform(X_tr), columns=X_tr.columns, index=X_tr.index
     )
 
@@ -226,7 +228,7 @@ def sarimax(
         burn_in = result.loglikelihood_burn
         return result.resid.iloc[burn_in:]
 
-    X_pr_norm = pd.DataFrame(
+    X_pr_norm = None if sem_exog else pd.DataFrame(
         scaler.transform(X_pr), columns=X_pr.columns, index=X_pr.index
     )
     return result.get_forecast(steps=n, exog=X_pr_norm).predicted_mean.to_numpy()
