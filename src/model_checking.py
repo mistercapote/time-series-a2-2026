@@ -1,4 +1,5 @@
 import warnings
+import numpy as np
 import pandas as pd
 import pmdarima as pm
 import src.metrics as metrics
@@ -550,3 +551,101 @@ def selecionar_lstm(
         tipo="lstm",
         janelas=janelas,
     )
+
+
+def construir_modelos_backtest(
+    sarima_dict: dict,
+    linear_dict: dict[str, tuple[str, float | None, str]],
+    sarimax_dict: dict | None = None,
+    arvore_dict: dict[str, tuple | dict] | None = None,
+    boosting_dict: dict[str, tuple | dict] | None = None,
+    rede_dict: dict[str, tuple] | None = None,
+) -> dict:
+    """Retorna `{nome: f(tab_tr, tab_val) -> func(s, h)}` usando `models.construir_modelos`."""
+    nomes = list(
+        models.construir_modelos(
+            None,
+            None,
+            sarima_dict=sarima_dict,
+            linear_dict=linear_dict,
+            sarimax_dict=sarimax_dict,
+            arvore_dict=arvore_dict,
+            boosting_dict=boosting_dict,
+            rede_dict=rede_dict,
+        ).keys()
+    )
+    return {
+        nome: (
+            lambda tr, val, nm=nome: models.construir_modelos(
+                tr,
+                val,
+                sarima_dict=sarima_dict,
+                linear_dict=linear_dict,
+                sarimax_dict=sarimax_dict,
+                arvore_dict=arvore_dict,
+                boosting_dict=boosting_dict,
+                rede_dict=rede_dict,
+            )[nm]
+        )
+        for nome in nomes
+    }
+
+
+def backtest_modelo(
+    construir_modelo,
+    tabela_treino: pd.DataFrame,
+    labels: list[str],
+    k: int = 10,
+    n_janela: int = 28,
+) -> pd.DataFrame:
+    """Executa backtest expansivo nas últimas `k` janelas consecutivas de tamanho `n_janela`.
+
+    `construir_modelo(tab_tr, tab_val)` retorna uma função `func(s, h)` vinculada ao fold.
+    Reserva as últimas `k * n_janela` observações de `tabela_treino` para avaliação em `k`
+    janelas de `n_janela` dias, começando com todo o restante como treino e incorporando
+    cada janela avaliada ao treino antes de avançar para a próxima.
+    """
+    inicio_base = len(tabela_treino) - k * n_janela
+    linhas = []
+
+    for j in range(k):
+        corte = inicio_base + j * n_janela
+        fim = corte + n_janela
+        tab_tr = tabela_treino.iloc[:corte].reset_index(drop=True)
+        tab_val = tabela_treino.iloc[corte:fim].reset_index(drop=True)
+        func_modelo = construir_modelo(tab_tr, tab_val)
+
+        for label in labels:
+            y_tr = tab_tr[label]
+            y_val = tab_val[label].to_numpy()
+            y_pred = np.asarray(func_modelo(y_tr, n_janela), dtype=float)
+
+            linhas.append(
+                {
+                    "series": label,
+                    "mae": metrics.mae(y_val, y_pred),
+                    "rmse": metrics.rmse(y_val, y_pred),
+                    "mase": metrics.mase(y_tr, y_val, y_pred, m=7),
+                }
+            )
+
+    df = pd.DataFrame(linhas)
+    return df.groupby("series", sort=False, as_index=False)[["mae", "rmse", "mase"]].mean()
+
+
+def comparar_backtest(
+    modelos: dict,
+    tabela_treino: pd.DataFrame,
+    labels: list[str],
+    k: int = 10,
+    n_janela: int = 28,
+) -> pd.DataFrame:
+    """Avalia via backtest todos os modelos de `{nome: f(tab_tr, tab_val) -> func(s, h)}` nas séries."""
+    tabelas = []
+
+    for nome_modelo, construir_modelo in modelos.items():
+        df_mod = backtest_modelo(construir_modelo, tabela_treino, labels, k=k, n_janela=n_janela)
+        df_mod.insert(0, "modelo", nome_modelo)
+        tabelas.append(df_mod)
+
+    return pd.concat(tabelas, ignore_index=True)
