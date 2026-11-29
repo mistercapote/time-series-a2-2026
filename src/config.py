@@ -62,3 +62,7 @@ LSTM_DICT = {
     "FOODS": ("lstm", 16, 1, 1e-2, 0.0, 14, "recursiva"),
     "HOBBIES": ("lstm", 64, 1, 1e-2, 0.0, 14, "recursiva"),
 }
+# Seleção de covariáveis (stepwise por grupo no backtest): um grupo só entra se
+# reduzir o MASE médio das janelas em mais que esta margem. Regra fixada antes de
+# olhar as famílias além do linear; diferenças menores são tratadas como ruído.
+TOL_SELECAO_COVARIAVEIS = 0.005

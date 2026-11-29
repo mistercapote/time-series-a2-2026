@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import pmdarima as pm
 import src.metrics as metrics
+import src.config as config
 import src.features as features
 import src.models as models
 from sklearn.preprocessing import StandardScaler
@@ -659,7 +660,7 @@ def selecionar_covariaveis(
     base: tuple[str, ...] = (),
     k: int = 6,
     n_janela: int = 28,
-    tol: float = 0.0,
+    tol: float = config.TOL_SELECAO_COVARIAVEIS,
     incluir_todas: bool = True,
     verbose: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, list[str]]]:
