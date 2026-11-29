@@ -4,6 +4,7 @@ import pandas as pd
 import pmdarima as pm
 import src.metrics as metrics
 import src.models as models
+from sklearn.base import clone
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.stattools import kpss
 from statsmodels.stats.diagnostic import acorr_ljungbox
@@ -27,28 +28,40 @@ def KPSS(serie: pd.Series, alpha: float = 0.05) -> pd.DataFrame:
         ]
     )
 
-def ljungbox_sarima(
-    residuos: pd.Series,
-    order: tuple[int, int, int],
-    seasonal_order: tuple[int, int, int, int],
-    alpha: float = 0.05
+def ljungbox_residuos(
+    residuos: pd.Series | np.ndarray,
+    lags: tuple[int, ...] | list[int] = (7, 14, 21, 28),
+    model_df: int = 0,
+    alpha: float = 0.05,
 ) -> pd.DataFrame:
-    """Aplica Ljung-Box nos resíduos do SARIMA com lags=[7, 14, 21, 28] e model_df ajustado."""
-    p, _, q = order
-    P, _, Q, _ = seasonal_order
-    model_df = p + q + P + Q
-
-    lags = [7, 14, 21, 28]
+    """Aplica o teste de Ljung-Box nos resíduos, filtrando lags válidos para o tamanho da amostra."""
+    s = pd.Series(residuos).dropna()
+    lags_validos = [int(lag) for lag in lags if int(lag) < len(s) and int(lag) > model_df]
+    if not lags_validos:
+        return pd.DataFrame(columns=["lb_stat", "lb_pvalue", "alpha", "sem_autocorrelacao"])
 
     df = acorr_ljungbox(
-        residuos,
-        lags=lags,
+        s,
+        lags=lags_validos,
         model_df=model_df,
         return_df=True,
     )
     df["alpha"] = alpha
     df["sem_autocorrelacao"] = df["lb_pvalue"] >= alpha
     return df
+
+
+def ljungbox_sarima(
+    residuos: pd.Series,
+    order: tuple[int, int, int],
+    seasonal_order: tuple[int, int, int, int],
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """Aplica Ljung-Box nos resíduos do SARIMA com lags=[7, 14, 21, 28] e model_df ajustado."""
+    p, _, q = order
+    P, _, Q, _ = seasonal_order
+    model_df = p + q + P + Q
+    return ljungbox_residuos(residuos, lags=[7, 14, 21, 28], model_df=model_df, alpha=alpha)
 
 def comparar_sarima(
     modelos: list[tuple[tuple, tuple]],
@@ -649,3 +662,222 @@ def comparar_backtest(
         tabelas.append(df_mod)
 
     return pd.concat(tabelas, ignore_index=True)
+
+
+def _ordenar_modelos(modelos: list[str] | set[str]) -> list[str]:
+    ordem_padrao = [
+        "media",
+        "naive",
+        "naive_sazonal",
+        "drift",
+        "sarima",
+        "sarimax",
+        "linear",
+        "arvore",
+        "boosting",
+        "rede",
+    ]
+    presentes = list(modelos)
+    ordenados = [m for m in ordem_padrao if m in presentes]
+    ordenados.extend(m for m in presentes if m not in ordenados)
+    return ordenados
+
+
+def calcular_residuos_treino(
+    serie: str,
+    tabela_treino: pd.DataFrame,
+    tabela_validacao: pd.DataFrame,
+    sarima_dict: dict,
+    linear_dict: dict,
+    sarimax_dict: dict,
+    arvore_dict: dict,
+    boosting_dict: dict,
+    rede_dict: dict,
+) -> dict[str, pd.Series]:
+    """Calcula resíduos in-sample (1 passo à frente) estritamente dentro de `tabela_treino` para todos os modelos."""
+    import src.nets as nets
+
+    y = tabela_treino[serie].astype(float)
+    datas = pd.to_datetime(tabela_treino["date"])
+
+    residuos: dict[str, pd.Series] = {}
+    residuos["media"] = pd.Series((y - y.mean()).to_numpy(), index=datas.to_numpy(), name=serie)
+    residuos["naive"] = pd.Series(
+        y.iloc[1:].to_numpy() - y.iloc[:-1].to_numpy(),
+        index=datas.iloc[1:].to_numpy(),
+        name=serie,
+    )
+    residuos["naive_sazonal"] = pd.Series(
+        y.iloc[7:].to_numpy() - y.iloc[:-7].to_numpy(),
+        index=datas.iloc[7:].to_numpy(),
+        name=serie,
+    )
+    c_drift = float(y.iloc[-1] - y.iloc[0]) / (len(y) - 1)
+    residuos["drift"] = pd.Series(
+        y.iloc[1:].to_numpy() - (y.iloc[:-1].to_numpy() + c_drift),
+        index=datas.iloc[1:].to_numpy(),
+        name=serie,
+    )
+
+    r_sarima = models.sarima(y, sarima_dict[serie][0], sarima_dict[serie][1], resid=True)
+    residuos["sarima"] = pd.Series(
+        r_sarima.to_numpy(dtype=float),
+        index=datas.loc[r_sarima.index].to_numpy(),
+        name=serie,
+    )
+
+    r_sarimax = models.sarimax(
+        serie,
+        sarimax_dict[serie][0],
+        sarimax_dict[serie][1],
+        tabela_treino=tabela_treino,
+        tabela_validacao=tabela_validacao,
+        resid=True,
+    )
+    residuos["sarimax"] = pd.Series(
+        r_sarimax.to_numpy(dtype=float),
+        index=datas.loc[r_sarimax.index].to_numpy(),
+        name=serie,
+    )
+
+    X_tr, y_tr, _, _, _ = models._obter_dados_serie(
+        serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao
+    )
+    X_rec = X_tr.iloc[1:].copy()
+    X_rec["y_anterior"] = y_tr.iloc[:-1].values
+    y_rec = y_tr.iloc[1:].to_numpy(dtype=float)
+
+    cfg_lin = linear_dict[serie]
+    cfg_arv = arvore_dict[serie]
+    cfg_bst = boosting_dict[serie]
+    cfg_red = rede_dict[serie]
+
+    estimadores = {
+        "linear": models.criar_modelo_linear(tipo=cfg_lin[0], alpha=cfg_lin[1]),
+        "arvore": models.criar_modelo_arvore(
+            tipo=cfg_arv[0], max_depth=cfg_arv[1], min_samples_leaf=cfg_arv[2], n_estimators=cfg_arv[3]
+        ),
+        "boosting": models.criar_modelo_boosting(
+            tipo=cfg_bst[0], n_estimators=cfg_bst[1], learning_rate=cfg_bst[2], max_depth=cfg_bst[3]
+        ),
+        "rede": models.criar_modelo_rede(
+            tipo=cfg_red[0],
+            neuronios=cfg_red[1],
+            camadas=cfg_red[2],
+            lr=cfg_red[3],
+            weight_decay=cfg_red[4],
+            janela=cfg_red[5] if len(cfg_red) > 6 and cfg_red[5] is not None else 14,
+        ),
+    }
+
+    for nome, estimador in estimadores.items():
+        if isinstance(estimador, nets.SEQ_ESTIMATORS):
+            L = int(getattr(estimador, "janela", 14))
+            X_win, y_win = nets.montar_janelas(X_rec, y_rec, L=L)
+            fit_est = clone(estimador).fit(X_win, y_win)
+            yhat = np.asarray(fit_est.predict(X_win), dtype=float).ravel()
+            residuos[nome] = pd.Series(
+                y_win - yhat, index=datas.iloc[L:].to_numpy(), name=serie
+            )
+        else:
+            fit_est = clone(estimador).fit(X_rec, y_rec)
+            yhat = np.asarray(fit_est.predict(X_rec), dtype=float).ravel()
+            residuos[nome] = pd.Series(
+                y_rec - yhat, index=datas.iloc[1:].to_numpy(), name=serie
+            )
+
+    return residuos
+
+
+def calcular_residuos_validacao(
+    registros_ou_df: list[dict] | pd.DataFrame,
+    val_data: pd.DataFrame,
+    labels: list[str],
+) -> dict[str, dict[str, pd.Series]]:
+    """Calcula resíduos out-of-sample (y_real - yhat) na janela de validação para cada série e modelo."""
+    df_prev = pd.DataFrame(registros_ou_df).copy()
+    df_prev["date"] = pd.to_datetime(df_prev["date"])
+
+    val_idx = val_data.copy()
+    val_idx["date"] = pd.to_datetime(val_idx["date"])
+    val_idx = val_idx.set_index("date")
+
+    ordem_modelos = _ordenar_modelos(df_prev["modelo"].dropna().astype(str).unique().tolist())
+    residuos_por_serie: dict[str, dict[str, pd.Series]] = {}
+
+    for label in labels:
+        y_real = val_idx[label].astype(float)
+        residuos_serie: dict[str, pd.Series] = {}
+        for modelo in ordem_modelos:
+            sub = df_prev[(df_prev["series"] == label) & (df_prev["modelo"] == modelo)]
+            if sub.empty:
+                continue
+            yhat = sub.set_index("date")["yhat"].reindex(y_real.index).astype(float)
+            residuos_serie[modelo] = pd.Series(
+                (y_real - yhat).to_numpy(dtype=float),
+                index=y_real.index,
+                name=label,
+            )
+        residuos_por_serie[label] = residuos_serie
+
+    return residuos_por_serie
+
+
+def _autocorrelacao_lag(arr: np.ndarray, lag: int) -> float:
+    if len(arr) <= lag:
+        return float("nan")
+    a, b = arr[:-lag], arr[lag:]
+    if np.std(a) == 0 or np.std(b) == 0:
+        return float("nan")
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+def resumo_residuos(
+    residuos_por_serie: dict[str, dict[str, pd.Series]],
+    lags: tuple[int, ...] = (7, 14, 21, 28),
+    alpha: float = 0.05,
+    sarima_dict: dict | None = None,
+    sarimax_dict: dict | None = None,
+) -> pd.DataFrame:
+    """Resume estatísticas descritivas, ACF nos lags 1 e 7 e testes de Ljung-Box dos resíduos."""
+    linhas = []
+    for serie, modelos_res in residuos_por_serie.items():
+        for modelo, serie_res in modelos_res.items():
+            arr = pd.Series(serie_res).dropna().to_numpy(dtype=float)
+
+            model_df = 0
+            if modelo == "sarima" and sarima_dict and serie in sarima_dict:
+                order, s_order = sarima_dict[serie]
+                model_df = int(order[0] + order[2] + s_order[0] + s_order[2])
+            elif modelo == "sarimax" and sarimax_dict and serie in sarimax_dict:
+                order, s_order = sarimax_dict[serie]
+                model_df = int(order[0] + order[2] + s_order[0] + s_order[2])
+
+            lb = ljungbox_residuos(arr, lags=lags, model_df=model_df, alpha=alpha)
+
+            linha = {
+                "series": serie,
+                "modelo": modelo,
+                "n": int(len(arr)),
+                "media": float(np.mean(arr)),
+                "desvio_padrao": float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0,
+                "mediana": float(np.median(arr)),
+                "max_abs": float(np.max(np.abs(arr))),
+                "acf_1": _autocorrelacao_lag(arr, 1),
+                "acf_7": _autocorrelacao_lag(arr, 7),
+            }
+            for lag in lags:
+                p_val = float(lb.loc[lag, "lb_pvalue"]) if lag in lb.index else float("nan")
+                linha[f"lb_p{lag}"] = p_val
+
+            if 7 in lags:
+                p7 = linha["lb_p7"]
+                linha["sem_autocorrelacao_lag7"] = bool(p7 >= alpha) if not np.isnan(p7) else False
+            ultimo_lag = lags[-1]
+            p_ult = linha[f"lb_p{ultimo_lag}"]
+            linha[f"sem_autocorrelacao_lag{ultimo_lag}"] = (
+                bool(p_ult >= alpha) if not np.isnan(p_ult) else False
+            )
+            linhas.append(linha)
+
+    return pd.DataFrame(linhas)
