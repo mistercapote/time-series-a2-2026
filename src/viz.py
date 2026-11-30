@@ -507,3 +507,205 @@ def grafico_distribuicao_residuos_modelos(
     fig.suptitle(titulo, fontsize=13, y=1.01)
     plt.tight_layout()
     plt.show()
+    
+    
+def grafico_comparacao_acf_pacf_erro_regressao(
+    y_diff: pd.Series,
+    eta_diff: pd.Series,
+    res_sarimax: pd.Series,
+    serie: str,
+    nlags: int = 28,
+):
+    """Compara a ACF em 3 estágios: (1) nabla_7 y_t (SARIMA), (2) nabla_7 eta_t (após X_t), (3) resíduo SARIMAX."""
+    paineis = [
+        (r"1. $\nabla_7 y_t$ (sem covariáveis)", y_diff),
+        (r"2. $\nabla_7 \hat{\eta}_t$ (erro após regressão em $X_t$)", eta_diff),
+        (r"3. $\hat{\varepsilon}_t$ (resíduo final do SARIMAX)", res_sarimax),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4), sharey=True)
+    for ax, (subtitulo, s) in zip(axes, paineis):
+        Hs, rho, ic = _acf_amostral(s, nlags)
+        ax.stem(Hs, rho, basefmt="k-")
+        ax.axhline(0, color="black", linewidth=0.8)
+        ax.fill_between(Hs, -ic, ic, color="blue", alpha=0.18)
+        ax.set_title(subtitulo, fontweight="bold", fontsize=10)
+        ax.set_xlabel("Lag (h)")
+        ax.set_ylim(-1.05, 1.05)
+    axes[0].set_ylabel(r"$\hat{\rho}(h)$")
+    fig.suptitle(f"{serie} — Dependência temporal: série vs. erro com covariáveis vs. SARIMAX", fontsize=12)
+    plt.tight_layout()
+    plt.show()
+
+
+def grafico_residuo_com_covariaveis_tempo(
+    residuo: pd.Series,
+    X_alinhado: pd.DataFrame,
+    serie: str,
+    col_continua: str | None = None,
+    col_snap: str | None = None,
+    cols_evento: list[str] | None = None,
+    ultimos_dias: int = 180,
+):
+    """Plota o resíduo do SARIMAX ao longo do tempo destacando covariáveis binárias e alinhando uma contínua."""
+    e = pd.Series(residuo).dropna().iloc[-ultimos_dias:]
+    X = X_alinhado.loc[e.index]
+
+    tem_continua = col_continua is not None and col_continua in X.columns
+    nrows = 2 if tem_continua else 1
+    fig, axes = plt.subplots(
+        nrows, 1, figsize=(14, 3.8 * nrows), sharex=True,
+        gridspec_kw={"height_ratios": [2, 1]} if tem_continua else None,
+    )
+    ax0 = axes[0] if tem_continua else axes
+
+    ax0.axhline(0, color="black", linestyle="--", linewidth=0.9, alpha=0.7)
+    ax0.plot(e.index, e.to_numpy(dtype=float), color="#1e293b", linewidth=1.2, label=r"Resíduo SARIMAX ($\hat{\varepsilon}_t$)")
+
+    # Faixas verticais nos dias de SNAP
+    if col_snap and col_snap in X.columns:
+        dias_snap = X.index[X[col_snap] > 0]
+        for i, d in enumerate(dias_snap):
+            ax0.axvspan(d, d + pd.Timedelta(days=1), color="#38bdf8", alpha=0.15, label="SNAP ativo" if i == 0 else None)
+
+    # Marcadores nos dias de evento
+    if cols_evento:
+        cols_ok = [c for c in cols_evento if c in X.columns]
+        if cols_ok:
+            ativo_ev = X[cols_ok].sum(axis=1) > 0
+            ax0.scatter(
+                e.index[ativo_ev],
+                e.loc[ativo_ev],
+                color="#dc2626",
+                s=36,
+                zorder=4,
+                label="Dia com evento",
+            )
+
+    ax0.set_title(f"{serie} — Resíduo do SARIMAX junto com covariáveis (últimos {len(e)} dias do treino)", fontweight="bold")
+    ax0.set_ylabel(r"Resíduo ($\hat{\varepsilon}_t$)")
+    ax0.legend(loc="upper right", frameon=False, ncols=3)
+
+    if tem_continua:
+        ax1 = axes[1]
+        ax1.plot(X.index, X[col_continua].to_numpy(dtype=float), color="#0f766e", linewidth=1.4)
+        ax1.set_ylabel(col_continua)
+        ax1.set_title(f"Covariável contínua: {col_continua}", loc="left", fontsize=10, fontweight="bold")
+
+    plt.tight_layout()
+    plt.show()
+
+
+def grafico_ccf_residuo_covariaveis(
+    df_ccfs: dict[str, pd.DataFrame],
+    titulo: str = "Correlação cruzada (CCF) entre resíduo do SARIMAX e covariáveis",
+):
+    """Plota grade de CCF(e_t, X_{t-k}) para várias covariáveis.
+
+    k > 0: efeito passado da covariável | k < 0: efeito futuro (véspera).
+    """
+    nomes = list(df_ccfs.keys())
+    ncols = min(3, len(nomes))
+    nrows = int(np.ceil(len(nomes) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 3.2 * nrows), sharey=True)
+    axes_flat = np.atleast_1d(axes).ravel()
+
+    for ax, nome in zip(axes_flat, nomes):
+        df = df_ccfs[nome]
+        ax.stem(df["lag"], df["ccf"], basefmt="k-")
+        ax.axhline(0, color="black", linewidth=0.8)
+        ax.axvline(0, color="#dc2626", linestyle=":", linewidth=1.0, alpha=0.7)
+        ic = float(df["ic"].iloc[0])
+        ax.fill_between(df["lag"], -ic, ic, color="blue", alpha=0.18)
+        ax.set_title(nome, fontweight="bold", fontsize=10)
+        ax.set_xlabel("Lag k (k>0: X passado | k<0: X futuro)")
+
+    for ax in axes_flat[len(nomes):]:
+        ax.set_visible(False)
+
+    axes_flat[0].set_ylabel(r"$\mathrm{Corr}(\hat{\varepsilon}_t, X_{t-k})$")
+    fig.suptitle(titulo, fontsize=12, y=1.02)
+    plt.tight_layout()
+    plt.show()
+
+
+def grafico_erro_por_covariavel(
+    residuo: pd.Series,
+    X_alinhado: pd.DataFrame,
+    serie: str,
+    col_continua: str | None = None,
+    col_binaria: str | None = None,
+    cols_dia_semana: list[str] | None = None,
+):
+    """Plota a relação direta do resíduo com (1) variável contínua, (2) binária (ex. SNAP) e (3) dia da semana."""
+    e = pd.Series(residuo).dropna()
+    X = X_alinhado.loc[e.index]
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.2))
+
+    # 1) Dispersão contra covariável contínua + tendência por quantis
+    if col_continua and col_continua in X.columns:
+        x = X[col_continua].astype(float)
+        axes[0].scatter(x, e, alpha=0.25, s=12, color="#334155")
+        bins = pd.qcut(x, q=min(10, x.nunique()), duplicates="drop")
+        medias = e.groupby(bins, observed=False).mean()
+        centros = x.groupby(bins, observed=False).mean()
+        axes[0].plot(centros, medias, color="#dc2626", marker="o", linewidth=2, label="Média por faixa")
+        axes[0].axhline(0, color="black", linestyle="--", linewidth=0.9)
+        axes[0].set_title(f"Erro vs. {col_continua}", fontweight="bold")
+        axes[0].set_xlabel(col_continua)
+        axes[0].set_ylabel(r"Resíduo ($\hat{\varepsilon}_t$)")
+        axes[0].legend(frameon=False)
+
+    # 2) Boxplot para variável binária (ex.: SNAP)
+    if col_binaria and col_binaria in X.columns:
+        g0 = e[X[col_binaria] == 0].to_numpy()
+        g1 = e[X[col_binaria] == 1].to_numpy()
+        axes[1].boxplot([g0, g1], tick_labels=[f"{col_binaria}=0", f"{col_binaria}=1"], patch_artist=True, boxprops={"facecolor": "#cbd5e1"})
+        axes[1].axhline(0, color="#dc2626", linestyle="--", linewidth=1.0)
+        axes[1].set_title(f"Erro por {col_binaria}", fontweight="bold")
+
+    # 3) Erro médio por dia da semana (a partir do índice datetime do resíduo)
+    dias_pt = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    dow = pd.to_datetime(e.index).dayofweek
+    grupos_dow = [e[dow == d].to_numpy() for d in range(7)]
+    axes[2].boxplot(grupos_dow, tick_labels=dias_pt, patch_artist=True, boxprops={"facecolor": "#cbd5e1"})
+    axes[2].axhline(0, color="#dc2626", linestyle="--", linewidth=1.0)
+    axes[2].set_title("Erro por dia da semana", fontweight="bold")
+
+    fig.suptitle(f"{serie} — Relação do resíduo do SARIMAX com covariáveis", fontsize=12, y=1.02)
+    plt.tight_layout()
+    plt.show()
+    
+def grafico_comparacao_residuos_mle(
+    res_false: pd.Series,
+    res_mle: pd.Series,
+    serie: str,
+    nlags: int = 28,
+):
+    """Plota lado a lado a série de resíduos e a ACF para mle_regression=False vs. True."""
+    fig, axes = plt.subplots(2, 2, figsize=(15, 7))
+    pares = [
+        ("mle_regression=False (filtro de Kalman difuso)", res_false),
+        ("mle_regression=True (estimação conjunta MLE)", res_mle),
+    ]
+
+    for col_idx, (titulo_col, s_res) in enumerate(pares):
+        ax_ts = axes[0, col_idx]
+        ax_ts.axhline(0, color="black", linestyle="--", linewidth=0.8, alpha=0.7)
+        ax_ts.plot(s_res.index, s_res.to_numpy(dtype=float), color="#1e293b", linewidth=0.9)
+        ax_ts.set_title(f"{serie} — {titulo_col}", fontweight="bold", fontsize=10)
+        ax_ts.set_ylabel(r"Resíduo ($\hat{\varepsilon}_t$)")
+        ax_ts.grid(True, linestyle="--", alpha=0.3)
+
+        ax_acf = axes[1, col_idx]
+        Hs, rho, ic = _acf_amostral(s_res, nlags=nlags)
+        ax_acf.stem(Hs, rho, basefmt="k-")
+        ax_acf.axhline(0, color="black", linewidth=0.8)
+        ax_acf.fill_between(Hs, -ic, ic, color="blue", alpha=0.18)
+        ax_acf.set_xlabel("Lag (h)")
+        ax_acf.set_ylabel(r"$\hat{\rho}(h)$")
+        ax_acf.set_ylim(-1.05, 1.05)
+        ax_acf.grid(True, linestyle="--", alpha=0.35)
+
+    plt.tight_layout()
+    plt.show()
