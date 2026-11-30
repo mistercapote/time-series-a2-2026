@@ -562,6 +562,7 @@ def construir_modelos_backtest(
     arvore_dict: dict[str, tuple | dict] | None = None,
     boosting_dict: dict[str, tuple | dict] | None = None,
     rede_dict: dict[str, tuple] | None = None,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict:
     """Retorna `{nome: f(tab_tr, tab_val) -> func(s, h)}` usando `models.construir_modelos`."""
     nomes = list(
@@ -587,6 +588,7 @@ def construir_modelos_backtest(
                 arvore_dict=arvore_dict,
                 boosting_dict=boosting_dict,
                 rede_dict=rede_dict,
+                covariaveis_dict=covariaveis_dict,
             )[nm]
         )
         for nome in nomes
@@ -684,7 +686,6 @@ def selecionar_covariaveis(
         grupos = features.grupos_de_covariaveis(tabela_treino)
 
     linhas = []
-    escolhidos_por_serie = {}
 
     for label in labels:
         cache = {}
@@ -745,6 +746,35 @@ def selecionar_covariaveis(
         if incluir_todas:
             registrar(-1, "(todas)", list(grupos), avaliar(list(grupos)), False)
 
-        escolhidos_por_serie[label] = [g for g in grupos if g in atual]
+    df = pd.DataFrame(linhas)
+    if incluir_todas:
+        df = aplicar_regra_conjunto_completo(df, tol)
 
-    return pd.DataFrame(linhas), escolhidos_por_serie
+    escolhidos_por_serie = {}
+    for label in labels:
+        final = df[(df["series"] == label) & df["aceito"]].iloc[-1]
+        escolhidos_por_serie[label] = [] if final["grupos"] == "(nenhum)" else final["grupos"].split("+")
+
+    return df, escolhidos_por_serie
+
+
+def aplicar_regra_conjunto_completo(
+    df: pd.DataFrame, tol: float = config.TOL_SELECAO_COVARIAVEIS
+) -> pd.DataFrame:
+    """Deixa o conjunto completo concorrer com o fim do stepwise, série a série.
+
+    O stepwise para frente é guloso: pode parar porque nenhum grupo sozinho reduz o
+    MASE em mais que `tol`, embora vários juntos reduzam. Por isso, se a linha
+    '(todas)' tiver MASE menor que o do último passo aceito por mais que `tol`, ela
+    passa a ser a escolha (aceito=True); senão, fica o resultado do stepwise.
+    Recebe e devolve a tabela de `selecionar_covariaveis`.
+    """
+    df = df.copy()
+    for label in df["series"].unique():
+        da_serie = df["series"] == label
+        linha_todas = df.index[da_serie & (df["passo"] == -1)]
+        if len(linha_todas) == 0:
+            continue
+        mase_stepwise = df.loc[da_serie & df["aceito"] & (df["passo"] >= 0), "mase"].iloc[-1]
+        df.loc[linha_todas, "aceito"] = bool(df.loc[linha_todas[0], "mase"] < mase_stepwise - tol)
+    return df

@@ -21,6 +21,7 @@ LINEAR_DICT = config.LINEAR_DICT
 ARVORE_DICT = config.ARVORE_DICT
 BOOSTING_DICT = config.BOOSTING_DICT
 REDE_DICT = config.REDE_DICT
+COVARIAVEIS_DICT = config.COVARIAVEIS_DICT
 
 def main():
     train_data = data.carregar_dados(caminho=str(CAMINHO_TRAIN), data_fim=DATA_FIM_TRAIN)
@@ -35,7 +36,8 @@ def main():
         SARIMAX_DICT,
         ARVORE_DICT,
         BOOSTING_DICT,
-        REDE_DICT
+        REDE_DICT,
+        covariaveis_dict=COVARIAVEIS_DICT,
     )
 
     registros = model_checking.comparar_previsoes(modelos, train_data, val_data["date"], labels)

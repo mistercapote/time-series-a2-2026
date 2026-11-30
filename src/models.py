@@ -649,10 +649,23 @@ def construir_modelos(
     sarimax_dict: dict | None = None,
     arvore_dict: dict[str, tuple | dict] | None = None,
     boosting_dict: dict[str, tuple | dict] | None = None,
-    rede_dict: dict[str, tuple] | None = None
+    rede_dict: dict[str, tuple] | None = None,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict:
     
-    """Monta o dicionário de modelos usado na reprodução das previsões."""
+    """Monta o dicionário de modelos usado na reprodução das previsões.
+
+    `covariaveis_dict[familia][serie]` lista os grupos de covariáveis que entram
+    (ver features.grupos_de_covariaveis); família ausente, ou None, usa todas.
+    """
+
+    def excl(familia: str, serie: str) -> list[str] | None:
+        if covariaveis_dict is None or familia not in covariaveis_dict:
+            return None
+        return features.excluir_fora_de(
+            covariaveis_dict[familia][serie], features.grupos_de_covariaveis(tabela_treino)
+        )
+
     if sarimax_dict is None:
         sarimax_dict = sarima_dict
 
@@ -674,6 +687,7 @@ def construir_modelos(
             n=n,
             tabela_treino=tabela_treino,
             tabela_validacao=tabela_validacao,
+            excluir=excl("sarimax", s.name),
         ),
         "linear": lambda s, n: linear(
             s,
@@ -683,6 +697,7 @@ def construir_modelos(
             tipo=linear_dict[s.name][0],
             alpha=linear_dict[s.name][1],
             estrategia=linear_dict[s.name][2],
+            excluir=excl("linear", s.name),
         ),
         "arvore": lambda s, n: arvore(
             s,
@@ -694,6 +709,7 @@ def construir_modelos(
             min_samples_leaf=arvore_dict[s.name][2],
             n_estimators=arvore_dict[s.name][3],
             estrategia=arvore_dict[s.name][4],
+            excluir=excl("arvore", s.name),
         ),
         "boosting": lambda s, n: boosting(
             s,
@@ -705,6 +721,7 @@ def construir_modelos(
             learning_rate=boosting_dict[s.name][2],
             max_depth=boosting_dict[s.name][3],
             estrategia=boosting_dict[s.name][4],
+            excluir=excl("boosting", s.name),
         ),
         "rede": lambda s, n: rede(
             s,

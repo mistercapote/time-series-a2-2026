@@ -41,7 +41,7 @@ k,series,passo,grupo_testado,grupos,n_colunas,mae,rmse,mase,aceito
 12,FOODS,4,preco,dia_da_semana+snap+preco+event_type,13,246.29860549581267,312.82637084208625,0.7170501725222015,False
 12,FOODS,4,calendario_numerico,dia_da_semana+snap+calendario_numerico+event_type,15,245.3940164641949,311.56930519967113,0.7146098271500264,False
 12,FOODS,4,event_name,dia_da_semana+snap+event_type+event_name,42,244.31116637439095,313.82515213126635,0.711099828581221,False
-12,FOODS,-1,(todas),dia_da_semana+snap+preco+calendario_numerico+event_type+event_name,46,241.4376887395814,308.07738427923283,0.7030901467235364,False
+12,FOODS,-1,(todas),dia_da_semana+snap+preco+calendario_numerico+event_type+event_name,46,241.4376887395814,308.07738427923283,0.7030901467235364,True
 12,HOBBIES,0,(base),(nenhum),0,88.83071472850527,111.97939334316202,0.969503476444399,True
 12,HOBBIES,1,dia_da_semana,dia_da_semana,7,79.64869357213944,101.17343453493986,0.8693605913080433,False
 12,HOBBIES,1,snap,snap,1,88.90885987650876,112.69033585829209,0.9703736530127712,False
