@@ -59,6 +59,7 @@ O grupo responde pelas análises e pelo conteúdo entregue. Este registro descre
 - Claude ajudou na elaboração de Testes anti-vazamento da rede (`verificar_rede` em `src/testes.py`).
 - Gemini ajudou na expansão das arquiteturas sequenciais (`lstm`, `gru`, `rnn` e `transformer`): apoio do assistente na implementação de `montar_janelas`, `LSTMTorch`/`GRUTorch`/`RNNTorch`/`TransformerTorch` (reaproveitando `_treinar`), `prever_recursivo_seq` sem vazamento da validação, unificação de `selecionar_rede` com janelas $L \in \{14, 28\}$ para escolher a melhor variação de `rede` por série e testes.
 - Claude Code ajudou na seleção de covariáveis por grupo (`features.grupos_de_covariaveis`, `model_checking.selecionar_covariaveis` e `selecao_covariaveis.py`): stepwise para frente sobre 6 grupos de colunas, avaliado pelo MASE médio do backtest expansivo dentro do treino, com os conjuntos escolhidos gravados em `config.COVARIAVEIS_DICT` e usados por `run.py`.
+- Gemini ajudou na implementação (e verificação, em `verificar_residuos` em `src/testes.py`) da análise diagnóstica de resíduos para todos os modelos.
 
 
 ## Prompts Representativos

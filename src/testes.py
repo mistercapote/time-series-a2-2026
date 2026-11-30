@@ -483,3 +483,70 @@ def verificar_lstm(
     if tudo_ok:
         print("SUCESSO: montar_janelas, modelos sequenciais e prever_recursivo_seq validados sem vazamento")
     return tudo_ok
+
+
+def verificar_residuos(
+    tabela_treino: pd.DataFrame,
+    tabela_validacao: pd.DataFrame,
+    val_data: pd.DataFrame,
+    serie: str = "HOBBIES",
+    caminho_prev: str = "previsoes_validacao.csv",
+) -> bool:
+    """Verifica o cálculo de resíduos in-sample e de validação para todos os modelos sem vazamento."""
+    import numpy as np
+    import pandas as pd
+    import src.config as config
+    import src.model_checking as mc
+
+    esperados = {
+        "media",
+        "naive",
+        "naive_sazonal",
+        "drift",
+        "sarima",
+        "sarimax",
+        "linear",
+        "arvore",
+        "boosting",
+        "rede",
+    }
+
+    # Remove colunas-alvo da validação para provar que o cálculo in-sample não lê y_val
+    val_sem_y = tabela_validacao.drop(
+        columns=[c for c in config.SERIES if c in tabela_validacao.columns]
+    )
+    res_tr = mc.calcular_residuos_treino(
+        serie=serie,
+        tabela_treino=tabela_treino,
+        tabela_validacao=val_sem_y,
+        sarima_dict=config.SARIMA_DICT,
+        linear_dict=config.LINEAR_DICT,
+        sarimax_dict=config.SARIMAX_DICT,
+        arvore_dict=config.ARVORE_DICT,
+        boosting_dict=config.BOOSTING_DICT,
+        rede_dict=config.REDE_DICT,
+    )
+    if set(res_tr.keys()) != esperados:
+        print(f"FALHA: modelos in-sample inesperados: {set(res_tr.keys())}")
+        return False
+
+    for nome, s_res in res_tr.items():
+        arr = np.asarray(s_res, dtype=float)
+        if len(arr) < 100 or not np.all(np.isfinite(arr)):
+            print(f"FALHA: resíduos in-sample inválidos em {nome}")
+            return False
+
+    df_prev = pd.read_csv(caminho_prev)
+    res_val = mc.calcular_residuos_validacao(df_prev, val_data, [serie]).get(serie, {})
+    if set(res_val.keys()) != esperados:
+        print(f"FALHA: modelos na validação inesperados: {set(res_val.keys())}")
+        return False
+
+    for nome, s_res in res_val.items():
+        arr = np.asarray(s_res, dtype=float)
+        if len(arr) != len(val_data) or not np.all(np.isfinite(arr)):
+            print(f"FALHA: resíduos de validação inválidos em {nome}")
+            return False
+
+    print("SUCESSO: análise de resíduos validada para todos os modelos sem vazamento")
+    return True
