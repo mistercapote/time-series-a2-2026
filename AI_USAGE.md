@@ -58,6 +58,7 @@ O grupo responde pelas análises e pelo conteúdo entregue. Este registro descre
 - Auxílio na implementação do grid search do SARIMA.
 - Claude ajudou na elaboração de Testes anti-vazamento da rede (`verificar_rede` em `src/testes.py`).
 - Gemini ajudou na expansão das arquiteturas sequenciais (`lstm`, `gru`, `rnn` e `transformer`): apoio do assistente na implementação de `montar_janelas`, `LSTMTorch`/`GRUTorch`/`RNNTorch`/`TransformerTorch` (reaproveitando `_treinar`), `prever_recursivo_seq` sem vazamento da validação, unificação de `selecionar_rede` com janelas $L \in \{14, 28\}$ para escolher a melhor variação de `rede` por série e testes.
+- Claude Code ajudou na seleção de covariáveis por grupo (`features.grupos_de_covariaveis`, `model_checking.selecionar_covariaveis` e `selecao_covariaveis.py`): stepwise para frente sobre 6 grupos de colunas, avaliado pelo MASE médio do backtest expansivo dentro do treino, com os conjuntos escolhidos gravados em `config.COVARIAVEIS_DICT` e usados por `run.py`.
 
 
 ## Prompts Representativos
@@ -67,6 +68,7 @@ O grupo responde pelas análises e pelo conteúdo entregue. Este registro descre
 - *"Verifique as implementações do modelo linear com covariáveis, tanto a recursiva quanto a direta, e veja se elas estão corretas e sem vazamento de dados."*
 - *"Testar o modelo linear padrão, com Lasso e com Ridge, usando o direto e o recursivo para cada série, com normalização dos dados e seleção de hiperparâmetros usando o conjunto de validação interno até 2016-03-27."*
 - *"Como identifico a ordem do modelo SARIMA com covariáveis?"*
+- *"O professor pediu para variar as covariáveis dos modelos e fazer seleção de covariáveis. Analise o repositório, veja o que já foi feito e me ajude a entender o que devo fazer."*
 
 ## Erros e correções
 
@@ -75,6 +77,8 @@ O grupo responde pelas análises e pelo conteúdo entregue. Este registro descre
 - **Duplo cálculo no pipeline:** `run.py` recalculava as previsões ao gerar as métricas. `comparar_metricas` foi ajustada para reutilizar as previsões já calculadas.
 - **Seleção de hiperparâmetros e estratégia sem vazamento:** em vez de fixar arbitrariamente um único modelo linear, a escolha entre OLS padrão, Ridge e Lasso (com padronização via `StandardScaler` ajustado no treino), bem como do parâmetro $\alpha$ e da estratégia (`direta` ou `recursiva`), passou a ser feita em uma janela temporal interna do treino (`2016-02-29` a `2016-03-27`), preservando a validação final apenas para o reporte das métricas.
 - **Nome de branch inválido sugerido pela IA:**: a IA propôs branches curtas `rede/7-torch` ao lado da branch `rede`, o que o Git não aceita (`refs/heads/rede` já existe como arquivo). O grupo passou a usar `rede-<issue>-<tema>`.
+- **Seleção de covariáveis aceitando ruído:** a primeira versão do stepwise aceitava qualquer redução de MASE, e grupos entravam por diferenças de 0,001 a 0,002 que mudavam conforme o número de janelas do backtest (6 ou 12). O grupo fixou uma margem mínima de 0,005 (`config.TOL_SELECAO_COVARIAVEIS`).
+- **Stepwise guloso parando cedo:** em `FOODS`, o stepwise do `sarimax` e do `boosting` parou num conjunto pior que as 46 colunas, porque nenhum grupo sozinho passava da margem. O conjunto completo passou a concorrer no fim da seleção (`model_checking.aplicar_regra_conjunto_completo`).
 
 ## Responsabilidade
 
