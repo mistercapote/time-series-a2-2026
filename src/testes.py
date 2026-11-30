@@ -525,6 +525,7 @@ def verificar_residuos(
         arvore_dict=config.ARVORE_DICT,
         boosting_dict=config.BOOSTING_DICT,
         rede_dict=config.REDE_DICT,
+        covariaveis_dict=config.COVARIAVEIS_DICT,
     )
     if set(res_tr.keys()) != esperados:
         print(f"FALHA: modelos in-sample inesperados: {set(res_tr.keys())}")

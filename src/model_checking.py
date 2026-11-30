@@ -823,9 +823,21 @@ def calcular_residuos_treino(
     arvore_dict: dict,
     boosting_dict: dict,
     rede_dict: dict,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, pd.Series]:
-    """Calcula resíduos in-sample (1 passo à frente) estritamente dentro de `tabela_treino` para todos os modelos."""
+    """Calcula resíduos in-sample (1 passo à frente) estritamente dentro de `tabela_treino` para todos os modelos.
+
+    `covariaveis_dict[familia][serie]` lista os grupos de covariáveis de cada família
+    (como em `models.construir_modelos`); família ausente, ou None, usa todas.
+    """
     import src.nets as nets
+
+    def excluir_da(familia: str) -> list[str] | None:
+        if covariaveis_dict is None or familia not in covariaveis_dict:
+            return None
+        return features.excluir_fora_de(
+            covariaveis_dict[familia][serie], features.grupos_de_covariaveis(tabela_treino)
+        )
 
     y = tabela_treino[serie].astype(float)
     datas = pd.to_datetime(tabela_treino["date"])
@@ -862,6 +874,7 @@ def calcular_residuos_treino(
         sarimax_dict[serie][1],
         tabela_treino=tabela_treino,
         tabela_validacao=tabela_validacao,
+        excluir=excluir_da("sarimax"),
         resid=True,
     )
     residuos["sarimax"] = pd.Series(
@@ -870,12 +883,14 @@ def calcular_residuos_treino(
         name=serie,
     )
 
-    X_tr, y_tr, _, _, _ = models._obter_dados_serie(
-        serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao
-    )
-    X_rec = X_tr.iloc[1:].copy()
-    X_rec["y_anterior"] = y_tr.iloc[:-1].values
-    y_rec = y_tr.iloc[1:].to_numpy(dtype=float)
+    def tabela_recursiva(familia: str) -> tuple[pd.DataFrame, np.ndarray]:
+        X_tr, y_tr, _, _, _ = models._obter_dados_serie(
+            serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao,
+            excluir=excluir_da(familia),
+        )
+        X_rec = X_tr.iloc[1:].copy()
+        X_rec["y_anterior"] = y_tr.iloc[:-1].values
+        return X_rec, y_tr.iloc[1:].to_numpy(dtype=float)
 
     cfg_lin = linear_dict[serie]
     cfg_arv = arvore_dict[serie]
@@ -901,6 +916,7 @@ def calcular_residuos_treino(
     }
 
     for nome, estimador in estimadores.items():
+        X_rec, y_rec = tabela_recursiva(nome)
         if isinstance(estimador, nets.SEQ_ESTIMATORS):
             L = int(getattr(estimador, "janela", 14))
             X_win, y_win = nets.montar_janelas(X_rec, y_rec, L=L)
