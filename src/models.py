@@ -206,8 +206,10 @@ def sarimax(
     X_tr, y_tr, X_pr, _, _ = _obter_dados_serie(
         serie, n, tabela_treino, tabela_validacao, excluir=excluir
     )
+    # Sem nenhuma covariável (passo base da seleção), o SARIMAX vira SARIMA.
+    sem_exog = X_tr.shape[1] == 0
     scaler = StandardScaler()
-    X_tr_norm = pd.DataFrame(
+    X_tr_norm = None if sem_exog else pd.DataFrame(
         scaler.fit_transform(X_tr), columns=X_tr.columns, index=X_tr.index
     )
 
@@ -226,7 +228,7 @@ def sarimax(
         burn_in = result.loglikelihood_burn
         return result.resid.iloc[burn_in:]
 
-    X_pr_norm = pd.DataFrame(
+    X_pr_norm = None if sem_exog else pd.DataFrame(
         scaler.transform(X_pr), columns=X_pr.columns, index=X_pr.index
     )
     return result.get_forecast(steps=n, exog=X_pr_norm).predicted_mean.to_numpy()
@@ -647,10 +649,23 @@ def construir_modelos(
     sarimax_dict: dict | None = None,
     arvore_dict: dict[str, tuple | dict] | None = None,
     boosting_dict: dict[str, tuple | dict] | None = None,
-    rede_dict: dict[str, tuple] | None = None
+    rede_dict: dict[str, tuple] | None = None,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict:
     
-    """Monta o dicionário de modelos usado na reprodução das previsões."""
+    """Monta o dicionário de modelos usado na reprodução das previsões.
+
+    `covariaveis_dict[familia][serie]` lista os grupos de covariáveis que entram
+    (ver features.grupos_de_covariaveis); família ausente, ou None, usa todas.
+    """
+
+    def excl(familia: str, serie: str) -> list[str] | None:
+        if covariaveis_dict is None or familia not in covariaveis_dict:
+            return None
+        return features.excluir_fora_de(
+            covariaveis_dict[familia][serie], features.grupos_de_covariaveis(tabela_treino)
+        )
+
     if sarimax_dict is None:
         sarimax_dict = sarima_dict
 
@@ -672,6 +687,7 @@ def construir_modelos(
             n=n,
             tabela_treino=tabela_treino,
             tabela_validacao=tabela_validacao,
+            excluir=excl("sarimax", s.name),
         ),
         "linear": lambda s, n: linear(
             s,
@@ -681,6 +697,7 @@ def construir_modelos(
             tipo=linear_dict[s.name][0],
             alpha=linear_dict[s.name][1],
             estrategia=linear_dict[s.name][2],
+            excluir=excl("linear", s.name),
         ),
         "arvore": lambda s, n: arvore(
             s,
@@ -692,6 +709,7 @@ def construir_modelos(
             min_samples_leaf=arvore_dict[s.name][2],
             n_estimators=arvore_dict[s.name][3],
             estrategia=arvore_dict[s.name][4],
+            excluir=excl("arvore", s.name),
         ),
         "boosting": lambda s, n: boosting(
             s,
@@ -703,6 +721,7 @@ def construir_modelos(
             learning_rate=boosting_dict[s.name][2],
             max_depth=boosting_dict[s.name][3],
             estrategia=boosting_dict[s.name][4],
+            excluir=excl("boosting", s.name),
         ),
         "rede": lambda s, n: rede(
             s,

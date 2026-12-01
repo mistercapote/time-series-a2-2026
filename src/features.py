@@ -11,6 +11,10 @@ TIPOS_EVENTO = ["Cultural", "National", "Religious", "Sporting"]
 GRUPO_DIA_SEMANA = [f"dia_da_semana_{i}" for i in range(7)]
 GRUPO_NUMERICO = ["semana_do_ano", "mes", "ano"]
 GRUPO_EVENT_TYPE = [f"event_type_{t}" for t in TIPOS_EVENTO]
+GRUPO_SNAP = ["snap_CA"]
+# O preço das outras séries já sai em colunas_do_modelo(); listar os três aqui
+# deixa o grupo valer para qualquer série.
+GRUPO_PRECO = list(PRECOS)
 
 
 def carregar_covariaveis(caminho: str = config.CAMINHO_COVARIAVEIS) -> pd.DataFrame:
@@ -135,6 +139,48 @@ def grupo_event_name(X: pd.DataFrame) -> list[str]:
         list[str]: Nomes das colunas indicadoras de nome de evento.
     """
     return [c for c in X.columns if c.startswith("event_name_")]
+
+
+def grupos_de_covariaveis(X: pd.DataFrame) -> dict[str, list[str]]:
+    """
+    Agrupa as colunas de entrada em blocos que entram ou saem juntos.
+
+    A seleção de covariáveis trabalha com estes seis blocos, e não coluna a
+    coluna: com 46 colunas haveria 2^46 subconjuntos, com seis blocos um
+    stepwise para frente faz no máximo 21 avaliações.
+
+    Args:
+        X (pd.DataFrame): Tabela de features (precisa das colunas event_name_*).
+
+    Returns:
+        dict[str, list[str]]: Nome do grupo e as colunas dele.
+    """
+    return {
+        "dia_da_semana": list(GRUPO_DIA_SEMANA),
+        "snap": list(GRUPO_SNAP),
+        "preco": list(GRUPO_PRECO),
+        "calendario_numerico": list(GRUPO_NUMERICO),
+        "event_type": list(GRUPO_EVENT_TYPE),
+        "event_name": grupo_event_name(X),
+    }
+
+
+def excluir_fora_de(grupos_escolhidos: list[str], grupos: dict[str, list[str]]) -> list[str]:
+    """
+    Converte uma lista de grupos escolhidos no argumento 'excluir' dos modelos.
+
+    Args:
+        grupos_escolhidos (list[str]): Grupos que entram no ajuste.
+        grupos (dict[str, list[str]]): Saída de grupos_de_covariaveis().
+
+    Returns:
+        list[str]: Colunas de todos os grupos que ficaram de fora.
+    """
+    desconhecidos = set(grupos_escolhidos) - set(grupos)
+    if desconhecidos:
+        raise ValueError(f"grupo(s) desconhecido(s): {sorted(desconhecidos)}")
+
+    return [c for nome, cols in grupos.items() if nome not in grupos_escolhidos for c in cols]
 
 
 def construir_features(caminho: str = config.CAMINHO_COVARIAVEIS) -> pd.DataFrame:

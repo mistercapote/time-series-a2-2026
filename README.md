@@ -25,6 +25,15 @@ python run.py
 ```
 
 
+Seleção de covariáveis (stepwise por grupos no backtest dentro do treino; os conjuntos escolhidos já estão em `src/config.py`, em `COVARIAVEIS_DICT`). Para refazer as tabelas `resultados/selecao_covariaveis_<familia>.csv`:
+```bash
+python selecao_covariaveis.py linear arvore boosting
+```
+```bash
+python selecao_covariaveis.py sarimax --k 6
+```
+O `sarimax` leva cerca de 1 hora; as outras famílias, cerca de 30 minutos no total.
+
 ## 2. Análise Interativa
 O fluxo completo de modelagem, diagnósticos de autocorrelação (ACF/PACF) e inspeção visual das previsões pode ser executado diretamente no Jupyter Notebook:
 

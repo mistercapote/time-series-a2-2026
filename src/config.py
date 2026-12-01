@@ -62,3 +62,38 @@ LSTM_DICT = {
     "FOODS": ("lstm", 16, 1, 1e-2, 0.0, 14, "recursiva"),
     "HOBBIES": ("lstm", 64, 1, 1e-2, 0.0, 14, "recursiva"),
 }
+# Seleção de covariáveis (stepwise por grupo no backtest): um grupo só entra se
+# reduzir o MASE médio das janelas em mais que esta margem. Regra fixada antes de
+# olhar as famílias além do linear; diferenças menores são tratadas como ruído.
+TOL_SELECAO_COVARIAVEIS = 0.005
+
+# Grupos de covariáveis (ver features.grupos_de_covariaveis) escolhidos por série
+# no stepwise do backtest dentro do treino (selecao_covariaveis.py). Linear, árvore
+# e boosting com 12 janelas; SARIMAX com 6 por custo. O conjunto completo também
+# concorre no fim (model_checking.aplicar_regra_conjunto_completo).
+# A rede fica fora: usa todas as 46 colunas.
+_TODOS_OS_GRUPOS = [
+    "dia_da_semana", "snap", "preco", "calendario_numerico", "event_type", "event_name",
+]
+COVARIAVEIS_DICT = {
+    "linear": {
+        "store_total": ["dia_da_semana", "snap", "preco", "event_name"],
+        "FOODS": ["dia_da_semana", "snap", "event_name"],
+        "HOBBIES": ["dia_da_semana", "calendario_numerico", "event_name"],
+    },
+    "sarimax": {
+        "store_total": ["snap", "event_name"],
+        "FOODS": list(_TODOS_OS_GRUPOS),
+        "HOBBIES": ["event_name"],
+    },
+    "arvore": {
+        "store_total": ["dia_da_semana", "snap", "calendario_numerico", "event_type"],
+        "FOODS": ["dia_da_semana", "snap", "event_type"],
+        "HOBBIES": ["dia_da_semana", "calendario_numerico"],
+    },
+    "boosting": {
+        "store_total": list(_TODOS_OS_GRUPOS),
+        "FOODS": list(_TODOS_OS_GRUPOS),
+        "HOBBIES": ["dia_da_semana", "preco", "calendario_numerico", "event_name"],
+    },
+}

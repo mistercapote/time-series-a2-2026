@@ -3,6 +3,8 @@ import numpy as np
 import pandas as pd
 import pmdarima as pm
 import src.metrics as metrics
+import src.config as config
+import src.features as features
 import src.models as models
 from sklearn.base import clone
 from sklearn.preprocessing import StandardScaler
@@ -573,6 +575,7 @@ def construir_modelos_backtest(
     arvore_dict: dict[str, tuple | dict] | None = None,
     boosting_dict: dict[str, tuple | dict] | None = None,
     rede_dict: dict[str, tuple] | None = None,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict:
     """Retorna `{nome: f(tab_tr, tab_val) -> func(s, h)}` usando `models.construir_modelos`."""
     nomes = list(
@@ -598,6 +601,7 @@ def construir_modelos_backtest(
                 arvore_dict=arvore_dict,
                 boosting_dict=boosting_dict,
                 rede_dict=rede_dict,
+                covariaveis_dict=covariaveis_dict,
             )[nm]
         )
         for nome in nomes
@@ -663,6 +667,132 @@ def comparar_backtest(
 
     return pd.concat(tabelas, ignore_index=True)
 
+def selecionar_covariaveis(
+    construir_modelo,
+    tabela_treino: pd.DataFrame,
+    labels: list[str],
+    grupos: dict[str, list[str]] | None = None,
+    base: tuple[str, ...] = (),
+    k: int = 6,
+    n_janela: int = 28,
+    tol: float = config.TOL_SELECAO_COVARIAVEIS,
+    incluir_todas: bool = True,
+    verbose: bool = True,
+) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Escolhe, por série, os grupos de covariáveis por stepwise para frente no backtest.
+
+    `construir_modelo(tab_tr, tab_val, excluir)` devolve `func(s, h)` já vinculada ao
+    fold e ao conjunto de colunas (`excluir` segue `features.colunas_do_modelo`).
+
+    Cada série começa nos grupos de `base` (vazio: só o lag do y) e, a cada passo,
+    testa acrescentar cada grupo restante. Entra o grupo que mais reduz o MASE médio
+    das `k` janelas do backtest expansivo dentro de `tabela_treino` (até 2016-03-27);
+    o processo para quando nenhum grupo reduz o MASE em mais que `tol`. A validação
+    (2016-03-28 a 2016-04-24) não participa. Com `incluir_todas`, a tabela traz
+    também o conjunto completo, como referência.
+
+    Returns:
+        tuple[pd.DataFrame, dict[str, list[str]]]: Todas as avaliações e os grupos
+        escolhidos por série.
+    """
+    if grupos is None:
+        grupos = features.grupos_de_covariaveis(tabela_treino)
+
+    linhas = []
+
+    for label in labels:
+        cache = {}
+
+        def avaliar(conjunto: list[str]) -> dict:
+            chave = frozenset(conjunto)
+            if chave not in cache:
+                excluir = features.excluir_fora_de(list(conjunto), grupos)
+                df = backtest_modelo(
+                    lambda tr, val, exc=excluir: construir_modelo(tr, val, exc),
+                    tabela_treino,
+                    [label],
+                    k=k,
+                    n_janela=n_janela,
+                )
+                cache[chave] = {
+                    "n_colunas": len(features.colunas_do_modelo(tabela_treino, label, excluir)),
+                    **df.iloc[0][["mae", "rmse", "mase"]].astype(float).to_dict(),
+                }
+            return cache[chave]
+
+        def registrar(passo, testado, conjunto, res, aceito):
+            ordenados = [g for g in grupos if g in conjunto]
+            linhas.append({
+                "series": label,
+                "passo": passo,
+                "grupo_testado": testado,
+                "grupos": "+".join(ordenados) if ordenados else "(nenhum)",
+                **res,
+                "aceito": aceito,
+            })
+            if verbose:
+                marca = "*" if aceito else " "
+                print(f"{marca} {label:12s} passo {passo} {testado:22s} mase={res['mase']:.4f}")
+
+        atual = list(base)
+        res_atual = avaliar(atual)
+        registrar(0, "(base)", atual, res_atual, True)
+
+        passo = 1
+        restantes = [g for g in grupos if g not in atual]
+        while restantes:
+            candidatos = {g: avaliar(atual + [g]) for g in restantes}
+            melhor = min(candidatos, key=lambda g: candidatos[g]["mase"])
+            aceito = candidatos[melhor]["mase"] < res_atual["mase"] - tol
+
+            for g, res in candidatos.items():
+                registrar(passo, g, atual + [g], res, aceito and g == melhor)
+
+            if not aceito:
+                break
+
+            atual.append(melhor)
+            res_atual = candidatos[melhor]
+            restantes.remove(melhor)
+            passo += 1
+
+        if incluir_todas:
+            registrar(-1, "(todas)", list(grupos), avaliar(list(grupos)), False)
+
+    df = pd.DataFrame(linhas)
+    if incluir_todas:
+        df = aplicar_regra_conjunto_completo(df, tol)
+
+    escolhidos_por_serie = {}
+    for label in labels:
+        final = df[(df["series"] == label) & df["aceito"]].iloc[-1]
+        escolhidos_por_serie[label] = [] if final["grupos"] == "(nenhum)" else final["grupos"].split("+")
+
+    return df, escolhidos_por_serie
+
+
+def aplicar_regra_conjunto_completo(
+    df: pd.DataFrame, tol: float = config.TOL_SELECAO_COVARIAVEIS
+) -> pd.DataFrame:
+    """Deixa o conjunto completo concorrer com o fim do stepwise, série a série.
+
+    O stepwise para frente é guloso: pode parar porque nenhum grupo sozinho reduz o
+    MASE em mais que `tol`, embora vários juntos reduzam. Por isso, se a linha
+    '(todas)' tiver MASE menor que o do último passo aceito por mais que `tol`, ela
+    passa a ser a escolha (aceito=True); senão, fica o resultado do stepwise.
+    Recebe e devolve a tabela de `selecionar_covariaveis`.
+    """
+    df = df.copy()
+    for label in df["series"].unique():
+        da_serie = df["series"] == label
+        linha_todas = df.index[da_serie & (df["passo"] == -1)]
+        if len(linha_todas) == 0:
+            continue
+        mase_stepwise = df.loc[da_serie & df["aceito"] & (df["passo"] >= 0), "mase"].iloc[-1]
+        df.loc[linha_todas, "aceito"] = bool(df.loc[linha_todas[0], "mase"] < mase_stepwise - tol)
+    return df
+
+
 
 def _ordenar_modelos(modelos: list[str] | set[str]) -> list[str]:
     ordem_padrao = [
@@ -693,9 +823,21 @@ def calcular_residuos_treino(
     arvore_dict: dict,
     boosting_dict: dict,
     rede_dict: dict,
+    covariaveis_dict: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, pd.Series]:
-    """Calcula resíduos in-sample (1 passo à frente) estritamente dentro de `tabela_treino` para todos os modelos."""
+    """Calcula resíduos in-sample (1 passo à frente) estritamente dentro de `tabela_treino` para todos os modelos.
+
+    `covariaveis_dict[familia][serie]` lista os grupos de covariáveis de cada família
+    (como em `models.construir_modelos`); família ausente, ou None, usa todas.
+    """
     import src.nets as nets
+
+    def excluir_da(familia: str) -> list[str] | None:
+        if covariaveis_dict is None or familia not in covariaveis_dict:
+            return None
+        return features.excluir_fora_de(
+            covariaveis_dict[familia][serie], features.grupos_de_covariaveis(tabela_treino)
+        )
 
     y = tabela_treino[serie].astype(float)
     datas = pd.to_datetime(tabela_treino["date"])
@@ -732,6 +874,7 @@ def calcular_residuos_treino(
         sarimax_dict[serie][1],
         tabela_treino=tabela_treino,
         tabela_validacao=tabela_validacao,
+        excluir=excluir_da("sarimax"),
         resid=True,
     )
     residuos["sarimax"] = pd.Series(
@@ -740,12 +883,14 @@ def calcular_residuos_treino(
         name=serie,
     )
 
-    X_tr, y_tr, _, _, _ = models._obter_dados_serie(
-        serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao
-    )
-    X_rec = X_tr.iloc[1:].copy()
-    X_rec["y_anterior"] = y_tr.iloc[:-1].values
-    y_rec = y_tr.iloc[1:].to_numpy(dtype=float)
+    def tabela_recursiva(familia: str) -> tuple[pd.DataFrame, np.ndarray]:
+        X_tr, y_tr, _, _, _ = models._obter_dados_serie(
+            serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao,
+            excluir=excluir_da(familia),
+        )
+        X_rec = X_tr.iloc[1:].copy()
+        X_rec["y_anterior"] = y_tr.iloc[:-1].values
+        return X_rec, y_tr.iloc[1:].to_numpy(dtype=float)
 
     cfg_lin = linear_dict[serie]
     cfg_arv = arvore_dict[serie]
@@ -771,6 +916,7 @@ def calcular_residuos_treino(
     }
 
     for nome, estimador in estimadores.items():
+        X_rec, y_rec = tabela_recursiva(nome)
         if isinstance(estimador, nets.SEQ_ESTIMATORS):
             L = int(getattr(estimador, "janela", 14))
             X_win, y_win = nets.montar_janelas(X_rec, y_rec, L=L)
