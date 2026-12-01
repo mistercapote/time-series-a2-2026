@@ -10,8 +10,12 @@ from sklearn.base import clone
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.stattools import kpss
 from statsmodels.stats.diagnostic import acorr_ljungbox
-from statsmodels.tools.sm_exceptions import EstimationWarning
+from statsmodels.tools.sm_exceptions import EstimationWarning, ConvergenceWarning
 from statsmodels.tsa.statespace.sarimax import SARIMAX
+from scipy import stats
+from sklearn.linear_model import LinearRegression
+from pathlib import Path
+import time
 
 def KPSS(serie: pd.Series, alpha: float = 0.05) -> pd.DataFrame:
     """Executa o teste KPSS (regression='c', nlags='auto') e retorna um DataFrame resumo."""
@@ -1027,3 +1031,503 @@ def resumo_residuos(
             linhas.append(linha)
 
     return pd.DataFrame(linhas)
+
+
+def erros_regressao_covariaveis(
+    serie: str,
+    tabela_treino: pd.DataFrame,
+    tabela_validacao: pd.DataFrame,
+    excluir: list[str] | None = None,
+    m: int = 7,
+) -> dict[str, pd.Series | list[str]]:
+    """Calcula os erros de regressão (eta_t em nível e na diferença sazonal m) para diagnóstico SARIMAX.
+
+    Também identifica colunas anuladas pela diferenciação sazonal (ex.: dia_da_semana com m=7).
+    """
+    X_tr, y_tr, _, _, _ = models._obter_dados_serie(
+        serie, tabela_treino=tabela_treino, tabela_validacao=tabela_validacao, excluir=excluir
+    )
+    datas = pd.to_datetime(tabela_treino.loc[y_tr.index, "date"])
+
+    # 1) Regressão em nível: y_t = X_t beta + eta_t
+    if X_tr.shape[1] > 0:
+        ols_nivel = LinearRegression().fit(X_tr, y_tr)
+        eta_nivel = y_tr.to_numpy(dtype=float) - ols_nivel.predict(X_tr)
+    else:
+        eta_nivel = y_tr.to_numpy(dtype=float) - float(y_tr.mean())
+
+    # 2) Regressão após diferenciação sazonal: nabla_m y_t = (nabla_m X_t) beta + eta_saz_t
+    y_diff = y_tr.diff(m).dropna()
+    X_diff = X_tr.diff(m).loc[y_diff.index]
+
+    colunas_zeradas = [c for c in X_diff.columns if float(X_diff[c].std()) == 0.0]
+    X_diff_valid = X_diff.drop(columns=colunas_zeradas)
+
+    if X_diff_valid.shape[1] > 0:
+        ols_diff = LinearRegression().fit(X_diff_valid, y_diff)
+        eta_diff = y_diff.to_numpy(dtype=float) - ols_diff.predict(X_diff_valid)
+    else:
+        eta_diff = y_diff.to_numpy(dtype=float) - float(y_diff.mean())
+
+    return {
+        "y_nivel": pd.Series(y_tr.to_numpy(dtype=float), index=datas.to_numpy(), name=serie),
+        "y_diff": pd.Series(y_diff.to_numpy(dtype=float), index=datas.loc[y_diff.index].to_numpy(), name=serie),
+        "eta_nivel": pd.Series(eta_nivel, index=datas.to_numpy(), name=serie),
+        "eta_diff": pd.Series(eta_diff, index=datas.loc[y_diff.index].to_numpy(), name=serie),
+        "colunas_anuladas_diff_sazonal": colunas_zeradas,
+    }
+
+
+def ccf_residuo_covariavel(
+    residuo: pd.Series,
+    covariavel: pd.Series,
+    max_lag: int = 14,
+) -> pd.DataFrame:
+    """Calcula a correlação cruzada Corr(e_t, X_{t-k}) para k em [-max_lag, +max_lag].
+
+    Convenção:
+      k > 0: erro hoje correlacionado com covariável PASSADA (efeito pós-evento/defasado).
+      k = 0: correlação contemporânea.
+      k < 0: erro hoje correlacionado com covariável FUTURA (efeito véspera/antecipação).
+    """
+    alinhado = pd.concat(
+        [pd.Series(residuo, name="e"), pd.Series(covariavel, name="x")], axis=1
+    ).dropna()
+    e = alinhado["e"].to_numpy(dtype=float)
+    x = alinhado["x"].to_numpy(dtype=float)
+    T = len(e)
+    ic = 1.96 / np.sqrt(T) if T > 0 else float("nan")
+
+    linhas = []
+    for k in range(-max_lag, max_lag + 1):
+        if k > 0:
+            a, b = e[k:], x[:-k]
+        elif k < 0:
+            m = -k
+            a, b = e[:-m], x[m:]
+        else:
+            a, b = e, x
+
+        if len(a) < 3 or np.std(a) == 0 or np.std(b) == 0:
+            corr = float("nan")
+        else:
+            corr = float(np.corrcoef(a, b)[0, 1])
+
+        linhas.append({"lag": k, "ccf": corr, "ic": ic, "significativo": abs(corr) > ic})
+
+    return pd.DataFrame(linhas)
+
+
+def diagnostico_erro_covariaveis(
+    residuo: pd.Series,
+    X_alinhado: pd.DataFrame,
+    grupos_incluidos: list[str] | None = None,
+    grupos_map: dict[str, list[str]] | None = None,
+    max_lag_ccf: int = 7,
+) -> pd.DataFrame:
+    """Resume correlação (Pearson/Spearman), heterocedasticidade (|e_t|) e maior pico de CCF por covariável."""
+    e = pd.Series(residuo).dropna()
+    X = X_alinhado.loc[e.index]
+
+    col_para_grupo = {}
+    if grupos_map is not None:
+        for g, cols in grupos_map.items():
+            for c in cols:
+                col_para_grupo[c] = g
+
+    linhas = []
+    for col in X.columns:
+        x = X[col].astype(float)
+        if x.std() == 0:
+            continue
+
+        r_p, p_p = stats.pearsonr(e, x)
+        r_s, p_s = stats.spearmanr(e, x)
+        r_abs, p_abs = stats.spearmanr(np.abs(e), x)
+
+        df_ccf = ccf_residuo_covariavel(e, x, max_lag=max_lag_ccf).dropna(subset=["ccf"])
+        idx_max = df_ccf["ccf"].abs().idxmax()
+        melhor_lag = int(df_ccf.loc[idx_max, "lag"])
+        melhor_ccf = float(df_ccf.loc[idx_max, "ccf"])
+        ic = float(df_ccf.loc[idx_max, "ic"])
+
+        grupo = col_para_grupo.get(col, "outro")
+        linhas.append({
+            "covariavel": col,
+            "grupo": grupo,
+            "no_sarimax": (grupo in grupos_incluidos) if grupos_incluidos is not None else True,
+            "pearson_r": r_p,
+            "pearson_p": p_p,
+            "spearman_r": r_s,
+            "spearman_abs_e": r_abs,
+            "p_heteroced": p_abs,
+            "lag_pico_ccf": melhor_lag,
+            "ccf_pico": melhor_ccf,
+            "ccf_significativa": abs(melhor_ccf) > ic,
+        })
+
+    df = pd.DataFrame(linhas)
+    return df.sort_values(by="ccf_pico", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
+
+
+def _ajustar_residuos_sarimax(
+    X_tr: pd.DataFrame,
+    y_tr: pd.Series,
+    datas_treino: pd.Series,
+    serie: str,
+    order: tuple[int, int, int],
+    seasonal_order: tuple[int, int, int, int],
+    mle_regression: bool,
+    maxiter: int = 500,
+) -> tuple[pd.Series, int, list[str]]:
+    """Ajusta SARIMAX com `mle_regression` escolhido e retorna (resíduos indexados por data, n_exog, colunas_zeradas)."""
+    D, m = seasonal_order[1], seasonal_order[3]
+    colunas_zeradas: list[str] = []
+
+    if mle_regression and D >= 1 and m > 1 and X_tr.shape[1] > 0:
+        X_diff = X_tr.diff(m).dropna()
+        colunas_zeradas = [c for c in X_diff.columns if float(X_diff[c].std()) == 0.0]
+
+    X_uso = X_tr.drop(columns=colunas_zeradas) if colunas_zeradas else X_tr
+    if X_uso.shape[1] > 0:
+        scaler = StandardScaler()
+        X_norm = pd.DataFrame(
+            scaler.fit_transform(X_uso),
+            columns=X_uso.columns,
+            index=X_uso.index,
+        )
+    else:
+        X_norm = None
+
+    mod = SARIMAX(
+        y_tr,
+        exog=X_norm,
+        order=order,
+        seasonal_order=seasonal_order,
+        mle_regression=mle_regression,
+    )
+    metodo = "lbfgs" if mle_regression else "powell"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", EstimationWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        fit = mod.fit(disp=False, maxiter=maxiter, method=metodo)
+
+    r_raw = fit.resid.iloc[fit.loglikelihood_burn :]
+    res = pd.Series(
+        r_raw.to_numpy(dtype=float),
+        index=pd.DatetimeIndex(datas_treino.loc[r_raw.index]),
+        name=serie,
+    )
+    return res, int(X_uso.shape[1]), colunas_zeradas
+
+
+def comparar_residuos_sarimax_mle(
+    tabela_treino: pd.DataFrame,
+    tabela_validacao: pd.DataFrame,
+    series: list[str] | None = None,
+    sarimax_dict: dict | None = None,
+    covariaveis_sarimax: dict[str, list[str]] | None = None,
+    maxiter: int = 500,
+    max_lag_ccf: int = 14,
+    top_k_ccf: int = 6,
+) -> tuple[dict[str, dict], pd.DataFrame]:
+    """Compara resíduos do SARIMAX com mle_regression=False vs. True e diagnostica relação com covariáveis.
+
+    Usa o filtro explícito de `mle_regression` internamente para que o comparativo continue
+    reprodutível mesmo após alterar o padrão de `models.sarimax`.
+
+    Returns:
+        tuple[dict[str, dict], pd.DataFrame]:
+            - detalhes por série (resíduos, colunas removidas, tabela de diagnóstico, CCFs e matriz X alinhada);
+            - DataFrame comparativo consolidado de métricas dos resíduos.
+    """
+    series = config.SERIES if series is None else series
+    sarimax_dict = config.SARIMAX_DICT if sarimax_dict is None else sarimax_dict
+    covariaveis_sarimax = (
+        config.COVARIAVEIS_DICT["sarimax"]
+        if covariaveis_sarimax is None
+        else covariaveis_sarimax
+    )
+
+    grupos_map = features.grupos_de_covariaveis(tabela_treino)
+    datas_treino = pd.to_datetime(tabela_treino["date"])
+
+    detalhes: dict[str, dict] = {}
+    comparacao_mle: list[dict] = []
+
+    for serie in series:
+        grupos_sarimax = covariaveis_sarimax[serie]
+        excluir_sarimax = features.excluir_fora_de(grupos_sarimax, grupos_map)
+        order, s_order = sarimax_dict[serie]
+        D, m = s_order[1], s_order[3]
+        model_df = int(order[0] + order[2] + s_order[0] + s_order[2])
+
+        X_tr, y_tr, _, _, _ = models._obter_dados_serie(
+            serie,
+            tabela_treino=tabela_treino,
+            tabela_validacao=tabela_validacao,
+            excluir=excluir_sarimax,
+        )
+
+        res_false, n_exog_false, _ = _ajustar_residuos_sarimax(
+            X_tr, y_tr, datas_treino, serie, order, s_order,
+            mle_regression=False, maxiter=maxiter,
+        )
+        res_mle, n_exog_mle, colunas_zeradas = _ajustar_residuos_sarimax(
+            X_tr, y_tr, datas_treino, serie, order, s_order,
+            mle_regression=True, maxiter=maxiter,
+        )
+
+        for metodo, s_res, n_exog in [
+            ("mle_regression=False", res_false, n_exog_false),
+            ("mle_regression=True", res_mle, n_exog_mle),
+        ]:
+            arr = s_res.to_numpy(dtype=float)
+            lb = ljungbox_residuos(arr, lags=[7, 14, 28], model_df=model_df)
+            comparacao_mle.append({
+                "series": serie,
+                "metodo": metodo,
+                "n_exog": n_exog,
+                "burn_in": len(y_tr) - len(arr),
+                "desvio_padrao": float(np.std(arr, ddof=1)),
+                "max_abs": float(np.max(np.abs(arr))),
+                "acf_1": _autocorrelacao_lag(arr, 1),
+                "acf_7": _autocorrelacao_lag(arr, 7),
+                "acf_9": _autocorrelacao_lag(arr, 9),
+                "lb_p7": float(lb.loc[7, "lb_pvalue"]) if 7 in lb.index else float("nan"),
+                "lb_p28": float(lb.loc[28, "lb_pvalue"]) if 28 in lb.index else float("nan"),
+            })
+
+        X_full, _, _, _, _ = models._obter_dados_serie(
+            serie,
+            tabela_treino=tabela_treino,
+            tabela_validacao=tabela_validacao,
+            excluir=None,
+        )
+        X_full_dt = X_full.copy()
+        X_full_dt.index = pd.DatetimeIndex(datas_treino.loc[X_full.index])
+
+        grupos_incluidos_mle = [
+            g for g in grupos_sarimax if not (D >= 1 and m == 7 and g == "dia_da_semana")
+        ]
+        df_diag_mle = diagnostico_erro_covariaveis(
+            res_mle,
+            X_full_dt,
+            grupos_incluidos=grupos_incluidos_mle,
+            grupos_map=grupos_map,
+            max_lag_ccf=max_lag_ccf,
+        )
+
+        top_cols = df_diag_mle["covariavel"].head(top_k_ccf).tolist()
+        ccfs_mle = {
+            c: ccf_residuo_covariavel(res_mle, X_full_dt[c], max_lag=max_lag_ccf)
+            for c in top_cols
+        }
+
+        detalhes[serie] = {
+            "res_false": res_false,
+            "res_mle": res_mle,
+            "m": m,
+            "colunas_zeradas": colunas_zeradas,
+            "df_diag_mle": df_diag_mle,
+            "ccfs_mle": ccfs_mle,
+            "X_full_dt": X_full_dt,
+            "col_preco": f"preco_{serie}",
+            "col_snap": grupos_map["snap"][0] if grupos_map.get("snap") else None,
+        }
+
+    return detalhes, pd.DataFrame(comparacao_mle)
+
+
+def _rodar_backtest_sarimax_warm_start(
+    tabela_treino: pd.DataFrame,
+    serie: str,
+    order: tuple[int, int, int],
+    seasonal_order: tuple[int, int, int, int],
+    excluir: list[str] | None,
+    mle_regression: bool,
+    k: int = 6,
+    n_janela: int = 28,
+    maxiter: int = 100,
+    verbose: bool = True,
+) -> dict[str, float]:
+    """Executa backtest expansivo do SARIMAX com warm-start entre janelas."""
+    D, m = seasonal_order[1], seasonal_order[3]
+    inicio_base = len(tabela_treino) - k * n_janela
+
+    prev_params = None
+    prev_names = None
+    linhas = []
+
+    for j in range(k):
+        t_fold = time.time()
+        corte = inicio_base + j * n_janela
+        fim = corte + n_janela
+        tab_tr = tabela_treino.iloc[:corte].reset_index(drop=True)
+        tab_val = tabela_treino.iloc[corte:fim].reset_index(drop=True)
+
+        X_tr, y_tr, X_pr, _, _ = models._obter_dados_serie(
+            serie, n_janela, tab_tr, tab_val, excluir=excluir
+        )
+
+        # Remove colunas constantes no fold e (se mle_regression=True) anuladas por nabla_m
+        remover = [c for c in X_tr.columns if float(X_tr[c].std()) == 0.0]
+        if mle_regression and D >= 1 and m > 1 and X_tr.shape[1] > 0:
+            X_diff = X_tr.diff(m).dropna()
+            remover.extend(
+                c for c in X_diff.columns
+                if c not in remover and float(X_diff[c].std()) == 0.0
+            )
+
+        X_tr_ok = X_tr.drop(columns=remover)
+        X_pr_ok = X_pr.drop(columns=remover)
+
+        if X_tr_ok.shape[1] == 0:
+            X_tr_norm, X_pr_norm = None, None
+        else:
+            scaler = StandardScaler()
+            X_tr_norm = pd.DataFrame(
+                scaler.fit_transform(X_tr_ok), columns=X_tr_ok.columns, index=X_tr_ok.index
+            )
+            X_pr_norm = pd.DataFrame(
+                scaler.transform(X_pr_ok), columns=X_pr_ok.columns, index=X_pr_ok.index
+            )
+
+        mod = SARIMAX(
+            y_tr,
+            exog=X_tr_norm,
+            order=order,
+            seasonal_order=seasonal_order,
+            mle_regression=mle_regression,
+        )
+
+        usar_warm = prev_params is not None and list(mod.param_names) == prev_names
+        metodo_otim = "lbfgs" if mle_regression else "powell"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", EstimationWarning)
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            fit = mod.fit(
+                start_params=prev_params if usar_warm else None,
+                disp=False,
+                maxiter=maxiter,
+                method=metodo_otim,
+            )
+
+        prev_params = fit.params.to_numpy(dtype=float)
+        prev_names = list(mod.param_names)
+
+        y_val = tab_val[serie].to_numpy(dtype=float)
+        y_pred = fit.get_forecast(steps=n_janela, exog=X_pr_norm).predicted_mean.to_numpy(dtype=float)
+
+        linhas.append({
+            "mae": metrics.mae(y_val, y_pred),
+            "rmse": metrics.rmse(y_val, y_pred),
+            "mase": metrics.mase(y_tr, y_val, y_pred, m=7),
+        })
+        if verbose:
+            print(
+                f"  [{serie}] mle={mle_regression} | janela {j + 1}/{k} | "
+                f"MASE={linhas[-1]['mase']:.4f} ({time.time() - t_fold:.1f}s)",
+                flush=True,
+            )
+
+    return pd.DataFrame(linhas).mean().to_dict()
+
+
+def comparar_backtest_sarimax_mle(
+    tabela_treino: pd.DataFrame,
+    series: list[str] | None = None,
+    sarimax_dict: dict | None = None,
+    covariaveis_sarimax: dict[str, list[str]] | None = None,
+    caminho_csv_false: str | Path = "resultados/selecao_covariaveis_sarimax.csv",
+    k_padrao: int = 3,
+    n_janela: int = 28,
+    maxiter_true: int = 100,
+    maxiter_false: int = 150,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """Compara o backtest expansivo do SARIMAX entre mle_regression=False e mle_regression=True.
+
+    Se `caminho_csv_false` existir, reaproveita as métricas do `mle_regression=False` já
+    salvas pela seleção de covariáveis; caso contrário, executa ambos com warm-start.
+    """
+    series = config.SERIES if series is None else series
+    sarimax_dict = config.SARIMAX_DICT if sarimax_dict is None else sarimax_dict
+    covariaveis_sarimax = (
+        config.COVARIAVEIS_DICT["sarimax"]
+        if covariaveis_sarimax is None
+        else covariaveis_sarimax
+    )
+
+    grupos_map = features.grupos_de_covariaveis(tabela_treino)
+    excluir_por_serie = {
+        s: features.excluir_fora_de(covariaveis_sarimax[s], grupos_map)
+        for s in series
+    }
+
+    csv_false = Path(caminho_csv_false)
+    res_false: dict[str, dict[str, float]] = {}
+
+    if csv_false.exists():
+        df_csv = pd.read_csv(csv_false)
+        k = int(df_csv["k"].iloc[0])
+        for s in series:
+            sub = df_csv[(df_csv["series"] == s) & (df_csv["aceito"])]
+            if not sub.empty:
+                final = sub.iloc[-1]
+                res_false[s] = {
+                    "mae": float(final["mae"]),
+                    "rmse": float(final["rmse"]),
+                    "mase": float(final["mase"]),
+                }
+        if verbose:
+            print(f"Reaproveitando mle_regression=False de {csv_false} (k={k} janelas).")
+    else:
+        k = k_padrao
+        if verbose:
+            print(f"{csv_false} não encontrado; rodando ambos os métodos em k={k} janelas.")
+
+    t0 = time.time()
+    linhas_resumo = []
+
+    for serie in series:
+        if verbose:
+            print(f"\n--- {serie} ---", flush=True)
+
+        order, s_order = sarimax_dict[serie]
+        excluir = excluir_por_serie[serie]
+
+        m_false = (
+            res_false[serie]
+            if serie in res_false
+            else _rodar_backtest_sarimax_warm_start(
+                tabela_treino, serie, order, s_order, excluir,
+                mle_regression=False, k=k, n_janela=n_janela,
+                maxiter=maxiter_false, verbose=verbose,
+            )
+        )
+        m_true = _rodar_backtest_sarimax_warm_start(
+            tabela_treino, serie, order, s_order, excluir,
+            mle_regression=True, k=k, n_janela=n_janela,
+            maxiter=maxiter_true, verbose=verbose,
+        )
+
+        linhas_resumo.append({
+            "series": serie,
+            "k": k,
+            "mase_False": m_false["mase"],
+            "mase_True": m_true["mase"],
+            "delta_mase": m_true["mase"] - m_false["mase"],
+            "mae_False": m_false["mae"],
+            "mae_True": m_true["mae"],
+            "delta_mae": m_true["mae"] - m_false["mae"],
+            "rmse_False": m_false["rmse"],
+            "rmse_True": m_true["rmse"],
+            "delta_rmse": m_true["rmse"] - m_false["rmse"],
+        })
+
+    if verbose:
+        print(f"\nConcluído em {time.time() - t0:.1f}s")
+
+    return pd.DataFrame(linhas_resumo).set_index("series")
