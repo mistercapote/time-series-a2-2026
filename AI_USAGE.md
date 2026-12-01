@@ -58,6 +58,7 @@ O grupo responde pelas análises e pelo conteúdo entregue. Este registro descre
 - Auxílio na implementação do grid search do SARIMA.
 - Claude ajudou na elaboração de Testes anti-vazamento da rede (`verificar_rede` em `src/testes.py`).
 - Gemini ajudou na expansão das arquiteturas sequenciais (`lstm`, `gru`, `rnn` e `transformer`): apoio do assistente na implementação de `montar_janelas`, `LSTMTorch`/`GRUTorch`/`RNNTorch`/`TransformerTorch` (reaproveitando `_treinar`), `prever_recursivo_seq` sem vazamento da validação, unificação de `selecionar_rede` com janelas $L \in \{14, 28\}$ para escolher a melhor variação de `rede` por série e testes.
+- Gemini ajudou na implementação (e verificação, em `verificar_residuos` em `src/testes.py`) da análise diagnóstica de resíduos para todos os modelos.
 
 
 ## Prompts Representativos
